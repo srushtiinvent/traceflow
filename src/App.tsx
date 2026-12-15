@@ -494,7 +494,7 @@ function App() {
                   onChange={(value) => setSource(value ?? '')}
                   onMount={(editor, monaco) => {
                     editorRef.current = editor;
-                    monaco.editor.defineTheme('traceflow-dark', { base: 'vs-dark', inherit: true, rules: [], colors: { 'editor.background': '#0D0D11', 'editor.foreground': '#D7D2C6', 'editorLineNumber.foreground': '#8E8A85', 'editorLineNumber.activeForeground': '#A68B5B', 'editor.lineHighlightBackground': '#16171D', 'editor.selectionBackground': '#413A2D' } });
+                    monaco.editor.defineTheme('traceflow-dark', { base: 'vs-dark', inherit: true, rules: [], colors: { 'editor.background': '#1C242D', 'editor.foreground': '#F3EBDD', 'editorLineNumber.foreground': '#7C8B9A', 'editorLineNumber.activeForeground': '#E8A3AF', 'editor.lineHighlightBackground': '#232D38', 'editor.selectionBackground': '#4A2F37' } });
                     monaco.editor.defineTheme('traceflow-light', { base: 'vs', inherit: true, rules: [], colors: { 'editor.background': '#FFF7E6', 'editor.foreground': '#2D3A47', 'editorLineNumber.foreground': '#71808E', 'editorLineNumber.activeForeground': '#B46A72', 'editor.lineHighlightBackground': '#FFFBF2', 'editor.selectionBackground': '#F7C8D3' } });
                     monaco.editor.setTheme(theme === 'dark' ? 'traceflow-dark' : 'traceflow-light');
                     editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, runCurrent);
