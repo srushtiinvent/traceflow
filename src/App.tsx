@@ -450,7 +450,7 @@ function App() {
         <div className="brand">
           <div className="brand-mark" aria-hidden="true" />
           <div className="brand-word">trace<em>flow</em></div>
-          <div className="workspace-title"><strong>Untitled program</strong><span>C++ visualiser</span></div>
+          <div className="workspace-title"><span>C++ visualiser</span></div>
         </div>
         <div className="top-actions">
           <button className="quiet-button" onClick={() => setShowExamples(true)} data-testid="button-examples"><Braces size={14} /><span>Examples</span><ChevronDown size={12} /></button>
