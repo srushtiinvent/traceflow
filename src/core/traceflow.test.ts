@@ -477,3 +477,79 @@ public:
   assert.equal(runProgram(source, "[[1,2],[3,4]]").output.trim(), "6");
   assert.equal(runProgram(source, "[[5,3,7],[2,6,1],[9,4,8]]").output.trim(), "2");
 });
+test("bubble sort gives the same output with indexes and with iterators", () => {
+  const withIndexes = `#include <iostream>
+#include <vector>
+using namespace std;
+int main() {
+  vector<int> values = {5, 2, 4, 1, 3};
+  int n = values.size();
+  for (int i = 0; i < n; i++) {
+    for (int j = 0; j < n - i - 1; j++) {
+      if (values[j] > values[j + 1]) swap(values[j], values[j + 1]);
+    }
+  }
+  for (int value : values) cout << value << " ";
+  cout << endl;
+}`;
+  const withIterators = `#include <iostream>
+#include <vector>
+using namespace std;
+int main() {
+  vector<int> values = {5, 2, 4, 1, 3};
+  bool swapped;
+  size_t unsorted_end = values.size();
+  do {
+    swapped = false;
+    for (auto it = values.begin(); it != values.begin() + unsorted_end - 1; ++it) {
+      if (*it > *(it + 1)) {
+        int temp = *it;
+        *it = *(it + 1);
+        *(it + 1) = temp;
+        swapped = true;
+      }
+    }
+    --unsorted_end;
+  } while (swapped);
+  for (size_t i = 0; i < values.size(); ++i) cout << values[i] << " ";
+  cout << "\\n";
+}`;
+  const a = runProgram(withIndexes, "");
+  const b = runProgram(withIterators, "");
+  assert.equal(a.error, undefined);
+  assert.equal(b.error, undefined);
+  assert.equal(a.output, "1 2 3 4 5 \n");
+  assert.equal(b.output, a.output);
+  assert.ok(b.snapshots.some((snapshot) => snapshot.variables.it === "→ values[3]"));
+});
+
+test("iterators support loops, arithmetic, comparison and writes", () => {
+  const program = (body: string) => `#include <iostream>\n#include <vector>\n#include <algorithm>\nusing namespace std;\nint main() { ${body} }`;
+  const cases = [
+    ["vector<int> v = {1, 2, 3}; for (auto it = v.begin(); it != v.end(); ++it) cout << *it << ' ';", "1 2 3 "],
+    ["vector<int> v = {4, 5, 6}; auto it = v.end(); it--; cout << *it << (it - v.begin()) << *(v.end() - 3);", "624"],
+    ["vector<int> v = {1, 2, 3, 4}; auto it = v.begin(); it += 2; cout << *it << (it < v.end());", "31"],
+    ["vector<int> v = {1, 2, 3}; auto it = v.begin(); *it = 9; swap(*it, *(it + 2)); cout << v[0] << v[2];", "39"],
+    ["vector<int> v = {9, 3, 2, 1}; sort(v.begin() + 1, v.end()); for (int x : v) cout << x;", "9123"],
+  ] as const;
+  for (const [body, expected] of cases) {
+    const result = runProgram(program(body), "");
+    assert.equal(result.error, undefined, body);
+    assert.equal(result.output, expected, body);
+  }
+});
+
+test("invalid iterator use stops with a clear error instead of a wrong answer", () => {
+  const program = (body: string) => `#include <vector>\n#include <iostream>\nusing namespace std;\nint main() { ${body} }`;
+  const cases = [
+    ["vector<int> v = {1, 2}; cout << *v.end();", /does not point to an element/],
+    ["vector<int> v = {1, 2}; auto it = v.begin() - 1;", /outside v/],
+    ["vector<int> v; size_t e = v.size(); for (auto it = v.begin(); it != v.begin() + e - 1; ++it) {}", /outside v/],
+    ["vector<int> v = {1, 2}; auto it = v.rbegin();", /Reverse iterators/],
+    ["vector<int> a = {1}; vector<int> b = {1}; cout << (a.begin() == b.begin());", /different containers/],
+  ] as const;
+  for (const [body, message] of cases) {
+    const result = runProgram(program(body), "");
+    assert.match(result.error?.message ?? "", message, body);
+  }
+});

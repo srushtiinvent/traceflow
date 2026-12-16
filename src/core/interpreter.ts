@@ -27,7 +27,7 @@ type Location =
   | { kind: "cell"; array: unknown[]; index: number; name: string }
   | { kind: "mapEntry"; map: { entries: Array<{ key: unknown; value: unknown }> }; key: unknown; name: string };
 type RuntimeLambda = { __traceflowLambda: true; fn: FunctionAst };
-type RuntimeIterator = { __traceflowIterator: true; array: unknown[]; index: number };
+type RuntimeIterator = { __traceflowIterator: true; array: unknown[]; index: number; label?: string };
 
 class RuntimeFault extends Error {
   constructor(message: string, readonly line: number) {
@@ -102,14 +102,14 @@ export function runProgram(source: string, stdin: string, entryName?: string): R
         const key = frames.filter((candidate) => visibleVariables(candidate).has(name)).length > 1
           ? `${frame.fn.name}.${name}`
           : name;
-        result[key] = clone(value);
+        result[key] = snapshotValue(value);
       }
     }
     return result;
   };
   const frameVariables = () => Object.fromEntries(frames.map((frame, index) => {
     const name = `${frame.fn.name}${frames.slice(0, index).filter((previous) => previous.fn.name === frame.fn.name).length ? ` #${frames.slice(0, index).filter((previous) => previous.fn.name === frame.fn.name).length + 1}` : ""}`;
-    return [name, Object.fromEntries([...visibleVariables(frame)].map(([key, value]) => [key, clone(value)]))];
+    return [name, Object.fromEntries([...visibleVariables(frame)].map(([key, value]) => [key, snapshotValue(value)]))];
   }));
   const nodeForLine = (line: number) => {
     const fn = currentFrame()?.fn.name ?? "main";
@@ -372,7 +372,8 @@ export function runProgram(source: string, stdin: string, entryName?: string): R
         return object[numeric];
       }
       case "member": {
-        const object = evaluate(expression.object);
+        let object = evaluate(expression.object);
+        if (isRuntimeIterator(object)) object = dereference(object, expression.line);
         if (object === null || object === undefined) return fault("Cannot access a field through nullptr.", expression.line);
         if (expression.property === "size" && Array.isArray(object)) return object.length;
         if (expression.property === "length" && typeof object === "string") return object.length;
@@ -387,6 +388,10 @@ export function runProgram(source: string, stdin: string, entryName?: string): R
           case "~": return ~toNumber(value);
           case "*":
             if (value === null || value === undefined) return fault("Cannot dereference nullptr.", expression.line);
+            if (isRuntimeIterator(value)) {
+              reads.add(iteratorTarget(value));
+              return dereference(value, expression.line);
+            }
             return value;
           case "&": return value;
           default:
@@ -396,7 +401,10 @@ export function runProgram(source: string, stdin: string, entryName?: string): R
       case "update": {
         const location = getLocation(expression.argument, expression.line);
         const oldValue = readLocation(location, expression.line);
-        const next = toNumber(oldValue) + (expression.operator === "++" ? 1 : -1);
+        const step = expression.operator === "++" ? 1 : -1;
+        const next = isRuntimeIterator(oldValue)
+          ? moveIterator(oldValue, step, expression.line)
+          : toNumber(oldValue) + step;
         writeLocation(location, next);
         return expression.prefix ? next : oldValue;
       }
@@ -458,7 +466,11 @@ export function runProgram(source: string, stdin: string, entryName?: string): R
         const method = lastSeparator >= 0 ? name.slice(lastSeparator + 1) : name;
         const receiver = lastSeparator >= 0 ? args[0] : undefined;
         const callArgs = lastSeparator >= 0 ? args.slice(1) : args;
-        if (lastSeparator >= 0) return callMethod(receiver, method, callArgs, expression.line);
+        if (lastSeparator >= 0) {
+          const result = callMethod(receiver, method, callArgs, expression.line);
+          if (isRuntimeIterator(result) && !result.label) result.label = name.slice(0, lastSeparator);
+          return result;
+        }
         switch (builtinName) {
           case "min": return Math.min(...callArgs.map(toNumber));
           case "max": return Math.max(...callArgs.map(toNumber));
@@ -538,13 +550,18 @@ export function runProgram(source: string, stdin: string, entryName?: string): R
       return { kind: "variable", vars: resolved.vars, name: expression.name };
     }
     if (expression.kind === "member") {
-      const object = evaluate(expression.object);
+      let object = evaluate(expression.object);
+      if (isRuntimeIterator(object)) object = dereference(object, line);
       if (!object || typeof object !== "object") return fault("Member access requires an object.", line);
       return { kind: "property", object: object as Record<string, unknown>, name: expression.property };
     }
     if (expression.kind === "unary" && expression.operator === "*") {
       const object = evaluate(expression.argument);
       if (!object || typeof object !== "object") return fault("Cannot dereference nullptr.", line);
+      if (isRuntimeIterator(object)) {
+        dereference(object, line);
+        return { kind: "cell", array: object.array, index: object.index, name: iteratorTarget(object) };
+      }
       return { kind: "property", object: object as Record<string, unknown>, name: "value" };
     }
     if (expression.kind === "index") {
@@ -722,8 +739,11 @@ export function runProgram(source: string, stdin: string, entryName?: string): R
       }
       return fault(`${label} method “${method}” is not supported yet.`, line);
     }
-    if (Array.isArray(receiver) && (method === "begin" || method === "end")) {
-      return { __traceflowIterator: true, array: receiver, index: method === "begin" ? 0 : receiver.length } satisfies RuntimeIterator;
+    if (Array.isArray(receiver) && ["begin", "end", "cbegin", "cend"].includes(method)) {
+      return { __traceflowIterator: true, array: receiver, index: method.endsWith("begin") ? 0 : receiver.length } satisfies RuntimeIterator;
+    }
+    if (Array.isArray(receiver) && ["rbegin", "rend", "crbegin", "crend"].includes(method)) {
+      return fault(`Reverse iterators (${method}) are not supported yet. Use an index loop instead.`, line);
     }
     if (method === "size" || method === "length") {
       if (Array.isArray(receiver) || typeof receiver === "string") return receiver.length;
@@ -882,7 +902,44 @@ export function runProgram(source: string, stdin: string, entryName?: string): R
     unusedInput: tokens.slice(inputIndex),
   };
 
+  function dereference(iterator: RuntimeIterator, line: number): unknown {
+    if (iterator.index < 0 || iterator.index >= iterator.array.length) {
+      return fault(`Cannot dereference an iterator at ${iteratorTarget(iterator)}: it does not point to an element (size ${iterator.array.length}).`, line);
+    }
+    return iterator.array[iterator.index];
+  }
+
+  function moveIterator(iterator: RuntimeIterator, offset: number, line: number): RuntimeIterator {
+    if (!Number.isInteger(offset)) return fault("An iterator can only move by a whole number of steps.", line);
+    const index = iterator.index + offset;
+    if (index < 0 || index > iterator.array.length) {
+      return fault(`Iterator moved outside ${iterator.label ?? "the vector"} (position ${index}, size ${iterator.array.length}).`, line);
+    }
+    return { ...iterator, index };
+  }
+
+  function iteratorOperator(operator: string, left: unknown, right: unknown, line: number): unknown {
+    if (isRuntimeIterator(left) && isRuntimeIterator(right)) {
+      if (left.array !== right.array) return fault("These iterators belong to different containers and cannot be compared.", line);
+      switch (operator) {
+        case "==": return left.index === right.index;
+        case "!=": return left.index !== right.index;
+        case "<": return left.index < right.index;
+        case "<=": return left.index <= right.index;
+        case ">": return left.index > right.index;
+        case ">=": return left.index >= right.index;
+        case "-": return left.index - right.index;
+      }
+    } else if (isRuntimeIterator(left) && (operator === "+" || operator === "-")) {
+      return moveIterator(left, operator === "+" ? toNumber(right) : -toNumber(right), line);
+    } else if (isRuntimeIterator(right) && operator === "+") {
+      return moveIterator(right, toNumber(left), line);
+    }
+    return fault(`Operator “${operator}” is not supported on iterators here.`, line);
+  }
+
   function applyOperator(operator: string, left: unknown, right: unknown, line: number): unknown {
+    if (isRuntimeIterator(left) || isRuntimeIterator(right)) return iteratorOperator(operator, left, right, line);
     const a = left as number | string;
     const b = right as number | string;
     switch (operator) {
@@ -1053,6 +1110,7 @@ function format(value: unknown): string {
   if (value === undefined) return "undefined";
   if (value === null) return "nullptr";
   if (typeof value === "boolean") return value ? "1" : "0";
+  if (isRuntimeIterator(value)) return iteratorText(value);
   if (isStdContainer(value)) return `${value.__container}{${value.items.map(format).join(", ")}}`;
   if (isStdMap(value)) return `${value.__container}{${value.entries.map((entry) => `${format(entry.key)}: ${format(entry.value)}`).join(", ")}}`;
   return String(value);
@@ -1068,6 +1126,19 @@ function isStdMap(value: unknown): value is { __container: "map" | "unordered_ma
 
 function isRuntimeIterator(value: unknown): value is RuntimeIterator {
   return Boolean(value && typeof value === "object" && "__traceflowIterator" in value && Array.isArray((value as RuntimeIterator).array));
+}
+
+function iteratorTarget(iterator: RuntimeIterator) {
+  const name = iterator.label ?? "vector";
+  return iterator.index === iterator.array.length ? `${name}.end()` : `${name}[${iterator.index}]`;
+}
+
+function iteratorText(iterator: RuntimeIterator) {
+  return `→ ${iteratorTarget(iterator)}`;
+}
+
+function snapshotValue(value: unknown) {
+  return isRuntimeIterator(value) ? iteratorText(value) : clone(value);
 }
 
 function mapValueType(type: string) {
